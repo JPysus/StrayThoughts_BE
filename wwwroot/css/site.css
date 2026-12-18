@@ -21,6 +21,38 @@ body {
   margin-bottom: 60px;
 }
 
+.thought-card-preview {
+  min-height: 220px;
+  padding: 1.5rem !important;
+  box-shadow: 0 8px 24px rgba(67, 48, 34, .08);
+}
+
+.thought-card-preview-meta, .thought-card-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: .82rem;
+  opacity: .8;
+}
+
+.thought-card-preview-avatar {
+  display: inline-grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .55);
+  font-weight: 800;
+}
+
+.thought-card-preview-dot { opacity: .55; }
+.thought-card-preview .theme-preview-title { margin: 1.2rem 0 .6rem; font-size: 1.3rem; font-weight: 800; }
+.thought-card-preview .theme-preview-body { line-height: 1.7; white-space: pre-wrap; }
+.thought-card-preview-actions { margin-top: 1.5rem; gap: 1.1rem; }
+.thought-card-preview-actions small { font-size: .75rem; }
+.thought-card-preview-mood { margin-left: auto; }
+.user-actions { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; }
+
 .form-floating > .form-control-plaintext::placeholder, .form-floating > .form-control::placeholder {
   color: var(--bs-secondary-color);
   text-align: end;

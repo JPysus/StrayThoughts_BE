@@ -1,7 +1,10 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using StrayThoughts_BE.Data;
 using StrayThoughts_BE.Models;
 using StrayThoughts_BE.Utilities;
@@ -13,8 +16,13 @@ namespace StrayThoughts_BE.Controllers;
 [Authorize(Roles = "Admin,Public")]
 [ApiController]
 [Route("api/themes")]
-public class ThemesController(ApplicationDbContext db) : Controller
+public class ThemesController(ApplicationDbContext db, UserManager<RegisteredUser> users) : Controller
 {
+    private static readonly HashSet<string> SupportedAnimationNames = new(StringComparer.Ordinal)
+    {
+        "fireworks", "glyph", "gravity-stars", "hexagon", "stars", "topography"
+    };
+
     [HttpGet]
     [Route("~/Themes")]
     public IActionResult Index() => View();
@@ -24,9 +32,12 @@ public class ThemesController(ApplicationDbContext db) : Controller
     [HttpGet("list")]
     public async Task<IActionResult> List()
     {
-        var themes = await db.Themes
-            .AsNoTracking()
-            .Where(theme => theme.DeletedAt == null)
+        var bearer = await HttpContext.AuthenticateAsync(IdentityConstants.BearerScheme);
+        var identityUserId = bearer.Succeeded ? bearer.Principal?.FindFirstValue(ClaimTypes.NameIdentifier) : null;
+        var isRegisteredUser = Guid.TryParse(identityUserId, out var userId) && await users.FindByIdAsync(userId.ToString()) is not null;
+        var themeQuery = db.Themes.AsNoTracking().Where(theme => theme.DeletedAt == null);
+        if (!isRegisteredUser) themeQuery = themeQuery.Where(theme => theme.AnimationName == null);
+        var themes = await themeQuery
             .OrderBy(theme => theme.Key)
             .Select(theme => new
             {
@@ -39,6 +50,7 @@ public class ThemesController(ApplicationDbContext db) : Controller
                 theme.DarkBg,
                 theme.DarkBorder,
                 theme.DarkText,
+                theme.AnimationName,
             })
             .ToListAsync();
 
@@ -118,6 +130,7 @@ public class ThemesController(ApplicationDbContext db) : Controller
             DarkBg = normalized.DarkBg,
             DarkBorder = normalized.DarkBorder,
             DarkText = normalized.DarkText,
+            AnimationName = normalized.AnimationName,
             CreatedAt = ProjectClock.Now,
             UpdatedAt = ProjectClock.Now
         };
@@ -156,6 +169,7 @@ public class ThemesController(ApplicationDbContext db) : Controller
         theme.DarkBg = normalized.DarkBg;
         theme.DarkBorder = normalized.DarkBorder;
         theme.DarkText = normalized.DarkText;
+        theme.AnimationName = normalized.AnimationName;
         theme.UpdatedAt = ProjectClock.Now;
         await db.SaveChangesAsync();
         return Ok(theme);
@@ -245,6 +259,11 @@ public class ThemesController(ApplicationDbContext db) : Controller
         if (key.Length > 100) errors[nameof(ThemeDto.Key)] = "Key cannot exceed 100 characters.";
         if (string.IsNullOrWhiteSpace(displayName)) errors[nameof(ThemeDto.DisplayName)] = "Display name is required.";
         if (displayName.Length > 100) errors[nameof(ThemeDto.DisplayName)] = "Display name cannot exceed 100 characters.";
+        var animationName = string.IsNullOrWhiteSpace(dto.AnimationName) ? null : dto.AnimationName.Trim();
+        if (animationName is not null && !SupportedAnimationNames.Contains(animationName))
+        {
+            errors[nameof(ThemeDto.AnimationName)] = "Animation name must be one of the supported options.";
+        }
 
         foreach (var color in colors)
         {
@@ -263,7 +282,8 @@ public class ThemesController(ApplicationDbContext db) : Controller
             NormalizeColor(dto.LightText),
             NormalizeColor(dto.DarkBg),
             NormalizeColor(dto.DarkBorder),
-            NormalizeColor(dto.DarkText));
+            NormalizeColor(dto.DarkText),
+            animationName);
         return errors.Count == 0;
     }
 
@@ -300,7 +320,8 @@ public class ThemesController(ApplicationDbContext db) : Controller
         string LightText,
         string DarkBg,
         string DarkBorder,
-        string DarkText);
+        string DarkText,
+        string? AnimationName);
 }
 
 public sealed class ThemeDto
@@ -330,4 +351,7 @@ public sealed class ThemeDto
 
     [Required]
     public string? DarkText { get; set; }
+
+    [MaxLength(100)]
+    public string? AnimationName { get; set; }
 }

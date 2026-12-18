@@ -33,9 +33,21 @@
                             <li class="nav-item">
                                 <a class="nav-link text-dark" asp-controller="PostAuditLogs" asp-action="Index">Post Audit Log</a>
                             </li>
+                            @if (User.IsInRole("Admin"))
+                            {
+                                <li class="nav-item">
+                                    <a class="nav-link text-dark" asp-controller="CommentAuditLogs" asp-action="Index">Comment Audit Log</a>
+                                </li>
+                            }
                             <li class="nav-item">
                                 <a class="nav-link text-dark" asp-controller="Themes" asp-action="Index">Themes</a>
                             </li>
+                            @if (User.IsInRole("Admin"))
+                            {
+                                <li class="nav-item">
+                                    <a class="nav-link text-dark" asp-controller="UserManagement" asp-action="Index">User Management</a>
+                                </li>
+                            }
                         }
                         else
                         {

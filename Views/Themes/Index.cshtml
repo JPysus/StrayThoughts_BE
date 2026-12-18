@@ -53,6 +53,18 @@
                             <label for="themeDisplayName" class="form-label">Display name</label>
                             <input id="themeDisplayName" class="form-control" maxlength="100" required />
                         </div>
+                        <div class="col-md-6">
+                            <label for="themeAnimationName" class="form-label">Animation name</label>
+                            <select id="themeAnimationName" class="form-select">
+                                <option value="">N/A</option>
+                                <option value="fireworks">fireworks</option>
+                                <option value="glyph">glyph</option>
+                                <option value="gravity-stars">gravity-stars</option>
+                                <option value="hexagon">hexagon</option>
+                                <option value="stars">stars</option>
+                                <option value="topography">topography</option>
+                            </select>
+                        </div>
                     </div>
 
                     <div class="row g-4">
@@ -63,9 +75,11 @@
                                 <div class="col-sm-4"><label for="lightBorder" class="form-label">Border</label><input id="lightBorder" type="color" class="form-control form-control-color w-100" value="#fde68a" /></div>
                                 <div class="col-sm-4"><label for="lightText" class="form-label">Text</label><input id="lightText" type="color" class="form-control form-control-color w-100" value="#78350f" /></div>
                             </div>
-                            <div id="lightPreview" class="border border-2 rounded p-4" role="img" aria-label="Light theme preview">
-                                <h4 class="theme-preview-title">Lorem Ipsum</h4>
-                                <p class="theme-preview-body mb-0">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Preview text shows how this theme looks.</p>
+                            <div id="lightPreview" class="thought-card-preview border border-2 rounded-4 p-4" role="img" aria-label="Light mode thought card preview">
+                                <div class="thought-card-preview-meta"><span class="thought-card-preview-avatar">S</span><span>straythoughts</span><span class="thought-card-preview-dot">·</span><span>just now</span></div>
+                                <h4 class="theme-preview-title">A little thought, finding its way here</h4>
+                                <p class="theme-preview-body mb-0">Some thoughts are big, some are small, and some just need a cozy corner to land.</p>
+                                <div class="thought-card-preview-actions"><span>♡ <small>like</small></span><span>○ <small>reply</small></span><span class="thought-card-preview-mood">☀️ a little moment</span></div>
                             </div>
                         </div>
                         <div class="col-12 col-lg-6">
@@ -75,9 +89,11 @@
                                 <div class="col-sm-4"><label for="darkBorder" class="form-label">Border</label><input id="darkBorder" type="color" class="form-control form-control-color w-100" value="#1e293b" /></div>
                                 <div class="col-sm-4"><label for="darkText" class="form-label">Text</label><input id="darkText" type="color" class="form-control form-control-color w-100" value="#fef3c7" /></div>
                             </div>
-                            <div id="darkPreview" class="border border-2  rounded p-4" role="img" aria-label="Dark theme preview">
-                                <h4 class="theme-preview-title">Lorem Ipsum</h4>
-                                <p class="theme-preview-body mb-0">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Preview text shows how this theme looks.</p>
+                            <div id="darkPreview" class="thought-card-preview border border-2 rounded-4 p-4" role="img" aria-label="Dark mode thought card preview">
+                                <div class="thought-card-preview-meta"><span class="thought-card-preview-avatar">S</span><span>straythoughts</span><span class="thought-card-preview-dot">·</span><span>just now</span></div>
+                                <h4 class="theme-preview-title">A little thought, finding its way here</h4>
+                                <p class="theme-preview-body mb-0">Some thoughts are big, some are small, and some just need a cozy corner to land.</p>
+                                <div class="thought-card-preview-actions"><span>♡ <small>like</small></span><span>○ <small>reply</small></span><span class="thought-card-preview-mood">☀️ a little moment</span></div>
                             </div>
                         </div>
                     </div>
@@ -176,7 +192,7 @@
             function clearForm() {
                 editingId = null;
                 $('#themeForm')[0].reset();
-                $('#themeForm input').prop('disabled', false);
+                $('#themeForm input, #themeForm select').prop('disabled', false);
                 $('#themeId').val('');
                 $('#themeFormErrors').addClass('d-none').empty();
                 $('#themeEditorModalLabel').text('Create theme');
@@ -190,13 +206,14 @@
                     $('#themeId').val(theme.id);
                     $('#themeKey').val(theme.key);
                     $('#themeDisplayName').val(theme.displayName);
+                    $('#themeAnimationName').val(theme.animationName ?? '');
                     $('#lightBg').val(theme.lightBg);
                     $('#lightBorder').val(theme.lightBorder);
                     $('#lightText').val(theme.lightText);
                     $('#darkBg').val(theme.darkBg);
                     $('#darkBorder').val(theme.darkBorder);
                     $('#darkText').val(theme.darkText);
-                    $('#themeForm input').prop('disabled', readOnly);
+                    $('#themeForm input, #themeForm select').prop('disabled', readOnly);
                     $('#themeFormErrors').addClass('d-none').empty();
                     $('#themeEditorModalLabel').text(readOnly ? 'View theme' : 'Update theme');
                     $('#themeModalFooter').toggleClass('d-none', readOnly);
@@ -243,6 +260,7 @@
                 const payload = {
                     key: $('#themeKey').val(),
                     displayName: $('#themeDisplayName').val(),
+                    animationName: $('#themeAnimationName').val() || null,
                     lightBg: $('#lightBg').val(),
                     lightBorder: $('#lightBorder').val(),
                     lightText: $('#lightText').val(),

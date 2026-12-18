@@ -185,13 +185,14 @@
                     $('#detailBadgeEmoji').text(post.badgeEmoji ? 'Badge: ' + post.badgeEmoji : '').toggle(Boolean(post.badgeEmoji));
                     $('#detailTheme').text('Theme: ' + (post.theme?.key || ''));
                     $('#detailCreatedAt').text('Created: ' + new Date(post.createdAt).toLocaleString());
-                    if (post.adminHideDatetime) {
-                        $('#detailHiddenAt').text('Hidden: ' + new Date(post.adminHideDatetime).toLocaleString()).removeClass('d-none');
+                    const hiddenAt = post.adminHideDatetime || post.userHideDatetime;
+                    if (hiddenAt) {
+                        $('#detailHiddenAt').text('Hidden: ' + new Date(hiddenAt).toLocaleString()).removeClass('d-none');
                     } else {
                         $('#detailHiddenAt').text('').addClass('d-none');
                     }
                     if (isAdmin) {
-                        const restoring = Boolean(post.adminHideDatetime);
+                        const restoring = Boolean(hiddenAt);
                         pendingAction = restoring ? 'restore' : 'hide';
                         $('#viewVisibilityButton').data('action', pendingAction).text(restoring ? 'Restore' : 'Hide');
                     }

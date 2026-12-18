@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -7,6 +9,7 @@ using StrayThoughts_BE.Models;
 using StrayThoughts_BE.Utilities;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
+using System.Security.Claims;
 using System.Net;
 using System.Text;
 
@@ -24,9 +27,9 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
         //var isAdmin = User.IsInRole("Admin");
         var query = db.Posts.AsNoTracking();
         var q = Request.Query;
-        query = /*!isAdmin ||*/ !string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase)
-            ? query.Where(post => post.AdminHideDatetime == null)
-            : query.Where(post => post.AdminHideDatetime != null);
+        query = !string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase)
+            ? query.Where(post => post.AdminHideDatetime == null && post.UserHideDatetime == null)
+            : query.Where(post => post.AdminHideDatetime != null || post.UserHideDatetime != null);
 
         var recordsTotal = await query.CountAsync();
         var search = request.Search?.Value?.Trim();
@@ -58,7 +61,11 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
                 post.Id,
                 post.Title,
                 post.CreatedAt,
-                post.AdminHideDatetime
+                AdminHideDatetime = post.AdminHideDatetime ?? post.UserHideDatetime,
+                Username = post.User == null ? null : post.User.UserName,
+                CommentCount = post.Comments.Count,
+                UpvoteCount = post.Votes.Count(vote => vote.IsUpvote),
+                DownvoteCount = post.Votes.Count(vote => !vote.IsUpvote)
             })
             .ToListAsync();
 
@@ -72,11 +79,26 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
         [FromQuery] string? cursor = null,
         [FromQuery] string? from = null,
         [FromQuery] string? to = null,
-        [FromQuery] int pageSize = 20)
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? sort = "new",
+        [FromQuery] string? timeframe = "all-time",
+        [FromQuery] string? period = null)
     {
-        if (!TryDecodeCursor(cursor, out var cursorCreatedAt, out var cursorId))
+        sort = NormalizeFeedSort(sort ?? "new");
+        timeframe = NormalizeVotePeriod(period ?? timeframe ?? "all-time");
+        if (sort is not ("new" or "oldest" or "top-voted" or "most-downvoted"))
         {
-            return BadRequest(new { error = "The cursor is invalid." });
+            return BadRequest(new { error = "Sort must be new, oldest, top-voted, or most-downvoted." });
+        }
+
+        if (timeframe is not ("day" or "week" or "month" or "year" or "all-time"))
+        {
+            return BadRequest(new { error = "Timeframe must be day, week, month, year, or all-time." });
+        }
+
+        if (!TryDecodeFeedCursor(cursor, sort, timeframe, out var feedCursor))
+        {
+            return BadRequest(new { error = "The cursor is invalid or does not match the selected sort and period." });
         }
 
         DateTime? fromDate = null;
@@ -110,7 +132,7 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
 
         var query = db.Posts
             .AsNoTracking()
-            .Where(post => post.AdminHideDatetime == null);
+            .Where(post => post.AdminHideDatetime == null && post.UserHideDatetime == null);
 
         if (fromDate.HasValue)
         {
@@ -122,68 +144,156 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
             query = query.Where(post => post.CreatedAt < toDateExclusive.Value);
         }
 
-        if (!string.IsNullOrWhiteSpace(cursor))
+        var currentUserId = await GetCurrentRegisteredUserIdAsync();
+        var voteCutoff = GetVoteCutoff(timeframe);
+        var countsUpvotes = sort == "top-voted";
+        var rankedQuery = query.Select(post => new
         {
-            query = query.Where(post => post.CreatedAt < cursorCreatedAt ||
-                post.CreatedAt == cursorCreatedAt && post.Id.CompareTo(cursorId) < 0);
+            Post = post,
+            Score = sort == "new" || sort == "oldest"
+                ? 0
+                : post.Votes.Count(vote => vote.IsUpvote == countsUpvotes && vote.EditedDate >= voteCutoff)
+        });
+
+        if (feedCursor is not null)
+        {
+            rankedQuery = sort switch
+            {
+                "oldest" => rankedQuery.Where(row => row.Post.CreatedAt > feedCursor.CreatedAt ||
+                    row.Post.CreatedAt == feedCursor.CreatedAt && row.Post.Id.CompareTo(feedCursor.Id) > 0),
+                "top-voted" or "most-downvoted" => rankedQuery.Where(row => row.Score < feedCursor.Score ||
+                    row.Score == feedCursor.Score && (row.Post.CreatedAt < feedCursor.CreatedAt ||
+                        row.Post.CreatedAt == feedCursor.CreatedAt && row.Post.Id.CompareTo(feedCursor.Id) < 0)),
+                _ => rankedQuery.Where(row => row.Post.CreatedAt < feedCursor.CreatedAt ||
+                    row.Post.CreatedAt == feedCursor.CreatedAt && row.Post.Id.CompareTo(feedCursor.Id) < 0)
+            };
         }
 
-        var posts = await query
-            .OrderByDescending(post => post.CreatedAt)
-            .ThenByDescending(post => post.Id)
+        var orderedQuery = sort switch
+        {
+            "oldest" => rankedQuery.OrderBy(row => row.Post.CreatedAt).ThenBy(row => row.Post.Id),
+            "top-voted" or "most-downvoted" => rankedQuery.OrderByDescending(row => row.Score)
+                .ThenByDescending(row => row.Post.CreatedAt).ThenByDescending(row => row.Post.Id),
+            _ => rankedQuery.OrderByDescending(row => row.Post.CreatedAt).ThenByDescending(row => row.Post.Id)
+        };
+
+        var posts = await orderedQuery
             .Take(pageSize + 1)
-            .Select(post => new
+            .Select(row => new
             {
-                post.Id,
-                post.Title,
-                post.Body,
-                post.BadgeEmoji,
-                post.CreatedAt,
-                Theme = post.Theme == null ? null : new ThemeSummaryDto(post.Theme),
+                row.Post.Id,
+                row.Post.Title,
+                row.Post.Body,
+                row.Post.BadgeEmoji,
+                row.Post.CreatedAt,
+                Username = row.Post.User == null ? null : row.Post.User.UserName,
+                CommentCount = row.Post.Comments.Count,
+                UpvoteCount = row.Post.Votes.Count(vote => vote.IsUpvote),
+                DownvoteCount = row.Post.Votes.Count(vote => !vote.IsUpvote),
+                CurrentUserVote = currentUserId.HasValue
+                    ? row.Post.Votes.Where(vote => vote.UserId == currentUserId.Value)
+                        .Select(vote => vote.IsUpvote ? "up" : "down").FirstOrDefault()
+                    : null,
+                SortVoteCount = row.Score,
+                Theme = row.Post.Theme == null ? null : new ThemeSummaryDto(row.Post.Theme),
             })
             .ToListAsync();
 
         var hasMore = posts.Count > pageSize;
         var data = posts.Take(pageSize).ToList();
-        var nextCursor = hasMore
-            ? EncodeCursor(data[^1].CreatedAt, data[^1].Id)
+        var lastPost = data.LastOrDefault();
+        var nextCursor = hasMore && lastPost is not null
+            ? EncodeFeedCursor(sort, timeframe, lastPost.SortVoteCount, lastPost.CreatedAt, lastPost.Id)
             : null;
 
         return Ok(new
         {
             data,
             hasMore,
-            nextCursor
+            nextCursor,
+            sort,
+            timeframe
         });
     }
 
-    private static string EncodeCursor(DateTime createdAt, Guid id)
+    private static string NormalizeFeedSort(string value)
     {
-        var value = $"{createdAt.Ticks}:{id:D}";
+        var normalized = value.Trim().ToLowerInvariant().Replace("_", "-").Replace(" ", "-");
+        return normalized switch
+        {
+            "topvoted" => "top-voted",
+            "mostdownvoted" => "most-downvoted",
+            _ => normalized
+        };
+    }
+
+    private static string NormalizeVotePeriod(string value)
+    {
+        var normalized = value.Trim().ToLowerInvariant().Replace("_", "-").Replace(" ", "-");
+        return normalized switch
+        {
+            "past-day" => "day",
+            "past-week" => "week",
+            "past-month" => "month",
+            "past-year" => "year",
+            "all" or "alltime" => "all-time",
+            _ => normalized
+        };
+    }
+
+    private static DateTime GetVoteCutoff(string period)
+    {
+        var now = ProjectClock.Now;
+        return period switch
+        {
+            "day" => now.AddDays(-1),
+            "week" => now.AddDays(-7),
+            "month" => now.AddMonths(-1),
+            "year" => now.AddYears(-1),
+            _ => DateTime.MinValue
+        };
+    }
+
+    private static string EncodeFeedCursor(string sort, string period, int score, DateTime createdAt, Guid id)
+    {
+        var value = $"{sort}|{period}|{score.ToString(CultureInfo.InvariantCulture)}|{createdAt.Ticks.ToString(CultureInfo.InvariantCulture)}|{id:D}";
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(value))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
-    private static bool TryDecodeCursor(string? cursor, out DateTime createdAt, out Guid id)
+    private static bool TryDecodeFeedCursor(string? cursor, string sort, string period, out FeedCursor? feedCursor)
     {
-        createdAt = default;
-        id = default;
-        if (string.IsNullOrWhiteSpace(cursor))
-        {
-            return true;
-        }
+        feedCursor = null;
+        if (string.IsNullOrWhiteSpace(cursor)) return true;
 
         try
         {
             var base64 = cursor.Replace('-', '+').Replace('_', '/');
             base64 = base64.PadRight(base64.Length + (4 - base64.Length % 4) % 4, '=');
             var value = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
-            var parts = value.Split(':', 2);
-            return parts.Length == 2 &&
-                long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks) &&
-                Guid.TryParse(parts[1], out id) &&
-                ticks >= DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks &&
-                (createdAt = new DateTime(ticks, DateTimeKind.Unspecified)) != default;
+            var parts = value.Split('|');
+            if (parts.Length == 5 && parts[0] == sort && parts[1] == period &&
+                int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var score) &&
+                long.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks) &&
+                Guid.TryParse(parts[4], out var id) && ticks > DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks)
+            {
+                feedCursor = new FeedCursor(sort, period, score, new DateTime(ticks, DateTimeKind.Unspecified), id);
+                return true;
+            }
+
+            if (parts.Length == 1 && sort == "new" && period == "all-time")
+            {
+                var legacyParts = parts[0].Split(':', 2);
+                if (legacyParts.Length == 2 &&
+                    long.TryParse(legacyParts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks) &&
+                    Guid.TryParse(legacyParts[1], out id) && ticks > DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks)
+                {
+                    feedCursor = new FeedCursor(sort, period, 0, new DateTime(ticks, DateTimeKind.Unspecified), id);
+                    return true;
+                }
+            }
+
+            return false;
         }
         catch (FormatException)
         {
@@ -191,12 +301,19 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
         }
     }
 
+    private sealed record FeedCursor(string Sort, string Period, int Score, DateTime CreatedAt, Guid Id);
+
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Details(Guid id)
     {
-        var query = db.Posts.AsNoTracking().Include(p => p.Theme).Where(p => p.Id == id);
+        var query = db.Posts.AsNoTracking().Include(p => p.Theme).Include(p => p.User).Where(p => p.Id == id);
         var post = await query.FirstOrDefaultAsync();
         if (post is null) return NotFound();
+        var currentUserId = await GetCurrentRegisteredUserIdAsync();
+        var currentUserVote = currentUserId.HasValue
+            ? await db.PostVotes.Where(vote => vote.PostId == post.Id && vote.UserId == currentUserId.Value)
+                .Select(vote => vote.IsUpvote ? "up" : "down").FirstOrDefaultAsync()
+            : null;
         return Ok(new
         {
             post.Id,
@@ -205,7 +322,13 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
             post.BadgeEmoji,
             Theme = new { post.ThemeId, post.Theme.Key, post.Theme.DisplayName },
             post.CreatedAt,
-            post.AdminHideDatetime
+            post.AdminHideDatetime,
+            post.UserHideDatetime,
+            Username = post.User?.UserName,
+            CommentCount = await db.PostComments.CountAsync(comment => comment.PostId == post.Id),
+            UpvoteCount = await db.PostVotes.CountAsync(vote => vote.PostId == post.Id && vote.IsUpvote),
+            DownvoteCount = await db.PostVotes.CountAsync(vote => vote.PostId == post.Id && !vote.IsUpvote),
+            CurrentUserVote = currentUserVote
         });
     }
 
@@ -214,9 +337,14 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
     [HttpGet("public/{id:guid}")]
     public async Task<IActionResult> PublicDetails(Guid id)
     {
-        var query = db.Posts.AsNoTracking().Include(p => p.Theme).Where(p => p.Id == id).Where(p => p.AdminHideDatetime == null);
+        var query = db.Posts.AsNoTracking().Include(p => p.Theme).Include(p => p.User).Where(p => p.Id == id).Where(p => p.AdminHideDatetime == null && p.UserHideDatetime == null);
         var post = await query.FirstOrDefaultAsync();
         if (post is null) return NotFound();
+        var currentUserId = await GetCurrentRegisteredUserIdAsync();
+        var currentUserVote = currentUserId.HasValue
+            ? await db.PostVotes.Where(vote => vote.PostId == post.Id && vote.UserId == currentUserId.Value)
+                .Select(vote => vote.IsUpvote ? "up" : "down").FirstOrDefaultAsync()
+            : null;
         return Ok(new
         {
             post.Id,
@@ -224,6 +352,11 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
             post.Body,
             post.BadgeEmoji,
             post.CreatedAt,
+            Username = post.User == null ? null : post.User.UserName,
+            CommentCount = await db.PostComments.CountAsync(comment => comment.PostId == post.Id),
+            UpvoteCount = await db.PostVotes.CountAsync(vote => vote.PostId == post.Id && vote.IsUpvote),
+            DownvoteCount = await db.PostVotes.CountAsync(vote => vote.PostId == post.Id && !vote.IsUpvote),
+            CurrentUserVote = currentUserVote,
             Theme = post.Theme == null ? null : new ThemeSummaryDto(post.Theme),
         });
         
@@ -256,6 +389,7 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
         }
 
         post.AdminHideDatetime = null;
+        post.UserHideDatetime = null;
         db.PostAuditLogs.Add(CreateAuditLog(post.Id, "Restore", "Post restored by admin."));
         await db.SaveChangesAsync();
         return NoContent();
@@ -303,6 +437,7 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
             return BadRequest(ModelState);
         }
 
+        var creatorId = await GetCurrentRegisteredUserIdAsync();
         var post = new Post
         {
             Id = Guid.NewGuid(),
@@ -310,16 +445,18 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
             Body = sanitizedBody,
             BadgeEmoji = dto.BadgeEmoji,
             ThemeId = theme.Id,
+            UserId = creatorId,
             CreatedAt = ProjectClock.Now,
             AdminHideDatetime = null
         };
 
         db.Posts.Add(post);
         db.PostAuditLogs.Add(CreateAuditLog(post.Id, "Create", "Post created."));
+        if (creatorId.HasValue) db.PostVotes.Add(new PostVote { PostId = post.Id, UserId = creatorId.Value, IsUpvote = true });
         await db.SaveChangesAsync();
 
         return CreatedAtAction(
-            nameof(Details),
+            nameof(PublicDetails),
             new { id = post.Id },
             new
             {
@@ -327,11 +464,27 @@ public class PostsApiController(ApplicationDbContext db) : ControllerBase
                 post.Title,
                 post.Body,
                 post.BadgeEmoji,
+                Username = creatorId.HasValue ? await db.Users.Where(user => user.Id == creatorId.Value).Select(user => user.UserName).FirstOrDefaultAsync() : null,
+                CommentCount = 0,
+                UpvoteCount = creatorId.HasValue ? 1 : 0,
+                DownvoteCount = 0,
+                CurrentUserVote = creatorId.HasValue ? "up" : null,
                 Theme = new { post.ThemeId, theme.Id, theme.Key, theme.DisplayName },
                 post.CreatedAt,
                 post.AdminHideDatetime
             }
         );
+    }
+
+    private async Task<Guid?> GetCurrentRegisteredUserIdAsync()
+    {
+        var bearerResult = await HttpContext.AuthenticateAsync(IdentityConstants.BearerScheme);
+        var identityId = bearerResult.Succeeded
+            ? bearerResult.Principal?.FindFirstValue(ClaimTypes.NameIdentifier)
+            : null;
+        return Guid.TryParse(identityId, out var userId) && await db.Users.AnyAsync(user => user.Id == userId)
+            ? userId
+            : null;
     }
 
     private PostAuditLog CreateAuditLog(Guid postId, string action, string details)
@@ -423,13 +576,15 @@ public sealed class DataTableOrder
 public record ThemeSummaryDto(
     string Key, string DisplayName,
     string LightBg, string LightBorder, string LightText,
-    string DarkBg, string DarkBorder, string DarkText
+    string DarkBg, string DarkBorder, string DarkText,
+    string? AnimationName
 )
 {
     public ThemeSummaryDto(Theme theme) : this(
-        theme.Key,theme.DisplayName,
+        theme.Key, theme.DisplayName,
         theme.LightBg, theme.LightBorder, theme.LightText,
-        theme.DarkBg, theme.DarkBorder, theme.DarkText
+        theme.DarkBg, theme.DarkBorder, theme.DarkText,
+        theme.AnimationName
     )
     { }
 }

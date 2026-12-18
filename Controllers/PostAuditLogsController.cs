@@ -117,6 +117,7 @@ public class PostAuditLogsController(ApplicationDbContext db) : Controller
                     post.Body,
                     post.CreatedAt,
                     post.AdminHideDatetime,
+                    post.UserHideDatetime,
                     post.BadgeEmoji,
                     post.ThemeId,
                     ThemeKey = db.Themes.Where(theme => theme.Id == post.ThemeId).Select(theme => theme.Key).FirstOrDefault(),

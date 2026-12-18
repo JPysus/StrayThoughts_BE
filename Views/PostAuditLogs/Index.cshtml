@@ -115,7 +115,8 @@
                         $('#auditPostBadgeEmoji').text(post.badgeEmoji);
                         $('#auditPostTheme').text(post.themeKey || '');
                         $('#auditPostCreated').text(new Date(post.createdAt).toLocaleString());
-                        $('#auditPostHidden').text(post.adminHideDatetime ? new Date(post.adminHideDatetime).toLocaleString() : 'Not hidden');
+                        const hiddenAt = post.adminHideDatetime || post.userHideDatetime;
+                        $('#auditPostHidden').text(hiddenAt ? new Date(hiddenAt).toLocaleString() : 'Not hidden');
                         detailsModal.show();
                     })
                     .fail(function () { alert('The audit log could not be loaded.'); });

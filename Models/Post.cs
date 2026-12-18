@@ -28,7 +28,13 @@ public class Post
     [ForeignKey(nameof(ThemeId))]
     public Theme Theme { get; set; } = null!;
 
+    public Guid? UserId { get; set; }
+    public RegisteredUser? User { get; set; }
+    public ICollection<PostComment> Comments { get; set; } = [];
+    public ICollection<PostVote> Votes { get; set; } = [];
+
     public DateTime? AdminHideDatetime { get; set; }
+    public DateTime? UserHideDatetime { get; set; }
 
     public DateTime CreatedAt { get; set; } = ProjectClock.Now;
 }

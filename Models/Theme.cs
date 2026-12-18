@@ -48,6 +48,9 @@ public class Theme
     [Column(TypeName = "varchar(7)")]
     public string DarkText { get; set; } = "#fef3c7";
 
+    [MaxLength(100)]
+    public string? AnimationName { get; set; }
+
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; } = ProjectClock.Now;
     public DateTime? DeletedAt { get; set; }
